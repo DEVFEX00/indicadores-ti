@@ -114,6 +114,7 @@ body::before {
 .brand {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 12px;
 }
 
@@ -154,6 +155,8 @@ body::before {
 .nav-links {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
   list-style: none;
   margin: 0;
@@ -178,6 +181,7 @@ body::before {
 .nav-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 10px;
 }
 
@@ -308,6 +312,41 @@ body::before {
   font-size: 1.1rem;
   color: var(--text-muted);
   line-height: 1.6;
+}
+
+.history-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px 28px;
+  margin-bottom: 28px;
+  padding: 20px clamp(16px, 3vw, 28px);
+  scroll-margin-top: 96px;
+  border: 1px solid var(--theme-tickets-border);
+  border-radius: 18px;
+  background: var(--theme-tickets-bg);
+}
+
+.history-section h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.history-section p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.history-filters {
+  display: grid;
+  grid-template-columns: minmax(72px, 0.7fr) minmax(120px, 1fr);
+  gap: 12px;
+}
+
+.history-filters .form-group {
+  margin: 0;
 }
 
 /* SEÇÕES DA LANDING PAGE COM TEMAS DIFERENCIADOS */
@@ -1064,12 +1103,51 @@ body::before {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
   background: rgba(0, 0, 0, 0.3);
 }
 
 .modal-footer-actions {
   display: flex;
   gap: 12px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.editor-period {
+  border-color: var(--theme-tickets-border);
+}
+
+.editor-period-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+#new-period-fields {
+  margin-top: 16px;
+}
+
+#new-period-feedback {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+#new-period-feedback[data-error] {
+  color: var(--danger);
+}
+
+#btn-reset-default[hidden] {
+  display: none;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 /* Campos de Formulário */
@@ -1238,6 +1316,10 @@ body::before {
   .dashboard-section {
     padding: 24px;
     border-radius: 20px;
+  }
+
+  .history-filters {
+    width: 100%;
   }
 
   .nav-container {

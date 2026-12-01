@@ -2,12 +2,15 @@
  * Dashboard TI - Landing Page Executiva Editável com Indicadores Consolidados
  */
 
-const STORAGE_KEY_DATA = "dashboard_ti_full_data_v2";
+const STORAGE_KEY_LEGACY_DATA = "dashboard_ti_full_data_v2";
+const STORAGE_KEY_PUBLISHED_PERIODS = "dashboard_ti_published_periods";
+const STORAGE_KEY_LOCAL_PERIODS = "dashboard_ti_local_periods";
 const STORAGE_KEY_PASSWORD = "dashboard_ti_pwd";
 const STORAGE_KEY_AUTH = "dashboard_ti_auth_session";
 const STORAGE_KEY_GH_TOKEN = "dashboard_ti_gh_token";
 const STORAGE_KEY_GH_REPO = "dashboard_ti_gh_repo";
 const STORAGE_KEY_GH_BRANCH = "dashboard_ti_gh_branch";
+const PREVIEW_PERIODS_API = "api/preview-periods";
 
 // Dados Oficiais Consolidados (Baseados nos dados oficiais de Outubro com histórico e estrutura genérica reutilizável)
 const DEFAULT_DATA = {
@@ -201,9 +204,20 @@ const DEFAULT_DATA = {
 };
 
 const DEFAULT_PASSWORD = "admin123";
+const FIRST_PERIOD = "2026-10";
+const MONTH_LABELS = [
+  "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
+  "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
+];
 
 // Estado da Aplicação
-let appData = loadData();
+let publishedPeriods = readStoredPeriods(STORAGE_KEY_PUBLISHED_PERIODS)
+  || readStoredPeriods(STORAGE_KEY_LEGACY_DATA)
+  || { [FIRST_PERIOD]: DEFAULT_DATA };
+let localPeriods = readStoredPeriods(STORAGE_KEY_LOCAL_PERIODS) || {};
+let previewPeriods = null;
+let selectedPeriod;
+let appData;
 let isAuthenticated = sessionStorage.getItem(STORAGE_KEY_AUTH) === "true";
 
 // Utilitários de cálculo e formatação
@@ -240,43 +254,170 @@ function renderTextLines(items) {
     .join("");
 }
 
-// Carregar dados remotos do data.json primeiro, ou fallback para LocalStorage
+function isPeriodKey(key) {
+  return /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(key);
+}
+
+function formatPeriod(key) {
+  const [year, month] = key.split("-");
+  return `${MONTH_LABELS[Number(month) - 1]} de ${year}`;
+}
+
+function isDashboardData(data) {
+  if (!data?.general || !data?.planning || !data?.systems) return false;
+  const { certificates, marketing, tickets, communities } = data;
+  return [certificates, marketing, tickets, communities].every((section) =>
+    Array.isArray(section?.improved) && Array.isArray(section?.attention)
+  ) && [marketing?.campaigns, tickets?.team, data.systems.projects, data.planning.categories]
+    .every(Array.isArray) && (tickets.cycles == null || Array.isArray(tickets.cycles));
+}
+
+function normalizePeriods(data) {
+  if (data?.periods && typeof data.periods === "object") {
+    const entries = Object.entries(data.periods);
+    if (entries.every(([key, snapshot]) => isPeriodKey(key) && isDashboardData(snapshot))) {
+      return Object.fromEntries(entries);
+    }
+    return null;
+  }
+
+  if (!isDashboardData(data)) return null;
+  const datedPeriod = String(data.certificates.period).match(/\b\d{2}\/(\d{2})\/(\d{4})\b/);
+  const key = datedPeriod ? `${datedPeriod[2]}-${datedPeriod[1]}` : FIRST_PERIOD;
+  return { [isPeriodKey(key) ? key : FIRST_PERIOD]: data };
+}
+
+function readStoredPeriods(key) {
+  try {
+    return normalizePeriods(JSON.parse(localStorage.getItem(key)));
+  } catch (error) {
+    console.warn("Não foi possível ler os períodos salvos:", error);
+    return null;
+  }
+}
+
+function getHistory() {
+  return { ...publishedPeriods, ...previewPeriods, ...localPeriods };
+}
+
 async function initAppData() {
   try {
-    const res = await fetch(`data.json?t=${Date.now()}`);
-    if (res.ok) {
-      const remoteData = await res.json();
-      if (remoteData && remoteData.general && remoteData.tickets) {
-        appData = remoteData;
-        localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(remoteData));
-        renderAllSections();
-        return;
+    const response = await fetch("data.json", { cache: "no-store" });
+    if (response.ok) {
+      const periods = normalizePeriods(await response.json());
+      if (periods && Object.keys(periods).length) {
+        publishedPeriods = periods;
+        localStorage.setItem(STORAGE_KEY_PUBLISHED_PERIODS, JSON.stringify({ periods }));
+        const pending = readStoredPeriods(STORAGE_KEY_LOCAL_PERIODS) || {};
+        localPeriods = Object.fromEntries(Object.entries(pending).filter(([key, snapshot]) =>
+          JSON.stringify(snapshot) !== JSON.stringify(periods[key])
+        ));
+        localStorage.setItem(STORAGE_KEY_LOCAL_PERIODS, JSON.stringify({ periods: localPeriods }));
       }
     }
-  } catch (err) {
-    console.warn("Não foi possível carregar data.json remoto, usando cache local:", err);
+  } catch (error) {
+    console.warn("Não foi possível carregar o histórico publicado, usando os dados locais:", error);
   }
-  appData = loadData();
-  renderAllSections();
+
+  await initPreviewPeriods();
+  selectPeriod(Object.keys(getHistory()).sort().at(-1));
+  document.getElementById("btn-edit-toggle").disabled = false;
 }
 
-function loadData() {
+async function initPreviewPeriods() {
+  if (!["127.0.0.1", "localhost"].includes(location.hostname)) return;
+
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_DATA);
-    if (raw) {
-      return JSON.parse(raw);
-    }
-  } catch (e) {
-    console.error("Falha ao ler dados do LocalStorage:", e);
+    const response = await fetch(PREVIEW_PERIODS_API, { cache: "no-store" });
+    if (!response.ok) return;
+    previewPeriods = normalizePeriods(await response.json());
+    if (!previewPeriods) return;
+
+    // Recover drafts saved before the preview had shared storage.
+    const drafts = Object.fromEntries(Object.entries(localPeriods).filter(([period]) =>
+      !Object.hasOwn(previewPeriods, period)
+    ));
+    if (Object.keys(drafts).length) await writePreviewPeriods(drafts, previewPeriods);
+    discardSyncedDrafts();
+  } catch (error) {
+    console.warn("Não foi possível sincronizar os dados da prévia:", error);
   }
-  return JSON.parse(JSON.stringify(DEFAULT_DATA));
 }
 
-function saveData(data) {
-  localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(data));
-  appData = data;
+function discardSyncedDrafts() {
+  const pending = readStoredPeriods(STORAGE_KEY_LOCAL_PERIODS) || {};
+  const periods = Object.fromEntries(Object.entries(pending).filter(([period, snapshot]) =>
+    JSON.stringify(snapshot) !== JSON.stringify(previewPeriods[period])
+  ));
+  localStorage.setItem(STORAGE_KEY_LOCAL_PERIODS, JSON.stringify({ periods }));
+  localPeriods = periods;
+}
+
+async function writePreviewPeriods(periods, baseline) {
+  const previous = Object.fromEntries(Object.keys(periods).map((period) => [period, baseline?.[period] ?? null]));
+  const response = await fetch(PREVIEW_PERIODS_API, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ periods, previous }),
+  });
+  const result = await response.json();
+  const updated = normalizePeriods(result);
+  if (updated) previewPeriods = updated;
+  if (!response.ok || !updated) throw new Error(result.error || "Falha ao salvar no servidor local.");
+}
+
+async function savePeriods(updates, period, baseline = previewPeriods) {
+  saveLocalPeriods(updates, period);
+  if (previewPeriods === null) return true;
+
+  try {
+    await writePreviewPeriods(updates, baseline);
+    discardSyncedDrafts();
+    selectPeriod(selectedPeriod);
+    return true;
+  } catch (error) {
+    alert(`${error.message} A edição ficou salva neste navegador.`);
+    return false;
+  }
+}
+
+function saveLocalPeriods(updates, period) {
+  const periods = { ...readStoredPeriods(STORAGE_KEY_LOCAL_PERIODS), ...updates };
+  localStorage.setItem(STORAGE_KEY_LOCAL_PERIODS, JSON.stringify({ periods }));
+  localPeriods = periods;
+  selectPeriod(period);
+}
+
+function selectPeriod(key) {
+  const history = getHistory();
+  if (!Object.hasOwn(history, key)) return;
+  selectedPeriod = key;
+  appData = history[key];
+  renderHistory(Object.keys(history).sort().reverse());
   renderAllSections();
 }
+
+const historyYear = document.getElementById("history-year");
+const historyMonth = document.getElementById("history-month");
+
+function renderHistory(keys) {
+  const [year] = selectedPeriod.split("-");
+  const years = [...new Set(keys.map((key) => key.slice(0, 4)))];
+  const months = keys.filter((key) => key.startsWith(`${year}-`));
+  historyYear.replaceChildren(...years.map((value) => new Option(value, value)));
+  historyMonth.replaceChildren(...months.map((key) => new Option(MONTH_LABELS[Number(key.slice(5)) - 1], key)));
+  historyYear.value = year;
+  historyMonth.value = selectedPeriod;
+  historyYear.disabled = false;
+  historyMonth.disabled = false;
+  document.getElementById("history-period").textContent = `Exibindo ${formatPeriod(selectedPeriod)}`;
+}
+
+historyYear.addEventListener("change", () => {
+  const key = Object.keys(getHistory()).filter((period) => period.startsWith(`${historyYear.value}-`)).sort().at(-1);
+  selectPeriod(key);
+});
+historyMonth.addEventListener("change", () => selectPeriod(historyMonth.value));
 
 function getStoredPassword() {
   return localStorage.getItem(STORAGE_KEY_PASSWORD) || DEFAULT_PASSWORD;
@@ -570,21 +711,21 @@ function renderTickets() {
     .join("");
 
   // Tabela de Ciclos de Tickets
-  if (t.cycles && t.cycles.length > 0) {
-    document.getElementById("cycles-table-body").innerHTML = t.cycles
+  document.getElementById("cycles-table-body").innerHTML = t.cycles?.length
+    ? t.cycles
       .map(
         (c) => `
         <tr>
           <td><strong>${escapeHtml(c.name)}</strong></td>
-          <td>${escapeHtml(c.c1)}</td>
-          <td>${escapeHtml(c.c2)}</td>
-          <td>${escapeHtml(c.c3)}</td>
-          <td>${escapeHtml(c.c4)}</td>
+          <td>${escapeHtml(String(c.c1 ?? "-") || "-")}</td>
+          <td>${escapeHtml(String(c.c2 ?? "-") || "-")}</td>
+          <td>${escapeHtml(String(c.c3 ?? "-") || "-")}</td>
+          <td>${escapeHtml(String(c.c4 ?? "-") || "-")}</td>
         </tr>
       `
       )
-      .join("");
-  }
+      .join("")
+    : '<tr><td colspan="5">Nenhum ciclo registrado neste período.</td></tr>';
 
   // Resumo de Performance dos Tickets
   document.getElementById("tickets-perf-box").innerHTML = `
@@ -736,6 +877,23 @@ const authError = document.getElementById("auth-error");
 const adminPasswordInput = document.getElementById("admin-password");
 const masterEditorForm = document.getElementById("master-editor-form");
 const btnResetDefault = document.getElementById("btn-reset-default");
+const newPeriodButton = document.getElementById("btn-new-period");
+const newPeriodFields = document.getElementById("new-period-fields");
+const periodYearInput = document.getElementById("input-period-year");
+const periodMonthInput = document.getElementById("input-period-month");
+const periodFeedback = document.getElementById("new-period-feedback");
+const certificatePeriodInput = document.getElementById("input-cert-period");
+const tokenInput = document.getElementById("input-gh-token");
+let editorPeriod;
+let editorData;
+let editorPreviewPeriods;
+let isNewPeriod = false;
+let savingPeriod = false;
+let suggestedCertificatePeriod;
+
+periodMonthInput.replaceChildren(...MONTH_LABELS.map((label, index) =>
+  new Option(label, String(index + 1).padStart(2, "0"))
+));
 
 // Gerenciamento de Abas
 document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -775,71 +933,140 @@ function showAuthView() {
 function showEditorView() {
   authSection.style.display = "none";
   editorSection.style.display = "block";
-  populateEditorMaster();
-}
+  editorPeriod = selectedPeriod;
+  editorPreviewPeriods = previewPeriods;
+  setEditorPeriodMode(false);
 
-// Preencher formulário completo com dados atuais
-function populateEditorMaster() {
-  // Aba Geral
-  document.getElementById("input-main-badge").value = appData.general.badge;
-  document.getElementById("input-main-title").value = appData.general.title;
-  document.getElementById("input-main-subtitle").value = appData.general.subtitle;
-
-  // Aba Certificados
-  document.getElementById("input-cert-title").value = appData.certificates.title;
-  document.getElementById("input-cert-period").value = appData.certificates.period;
-  document.getElementById("input-cert-desc").value = appData.certificates.desc;
-  document.getElementById("input-cert-delivered").value = appData.certificates.delivered;
-  document.getElementById("input-cert-issued").value = appData.certificates.issued;
-  document.getElementById("input-cert-waiting").value = appData.certificates.waiting;
-  document.getElementById("input-cert-improved").value = appData.certificates.improved.join("\n");
-  document.getElementById("input-cert-attention").value = appData.certificates.attention.join("\n");
-
-  // Aba Marketing
-  document.getElementById("input-mkt-title").value = appData.marketing.title;
-  document.getElementById("input-mkt-period").value = appData.marketing.period;
-  document.getElementById("input-mkt-desc").value = appData.marketing.desc;
-  document.getElementById("input-mkt-leads-email").value = appData.marketing.leadsEmail;
-  document.getElementById("input-mkt-leads-wpp").value = appData.marketing.leadsWpp;
-  document.getElementById("input-mkt-leads-paid").value = appData.marketing.leadsPaid;
-  document.getElementById("input-mkt-improved").value = appData.marketing.improved.join("\n");
-  document.getElementById("input-mkt-attention").value = appData.marketing.attention.join("\n");
-  renderMarketingCampaignsEditor(appData.marketing.campaigns);
-
-  // Aba Tickets
-  document.getElementById("input-tickets-title").value = appData.tickets.title;
-  document.getElementById("input-tickets-goal").value = appData.tickets.goal;
-  document.getElementById("input-tickets-desc").value = appData.tickets.heroDescription;
-  document.getElementById("input-tickets-improved").value = appData.tickets.improved.join("\n");
-  document.getElementById("input-tickets-attention").value = appData.tickets.attention.join("\n");
-  renderTicketsMembersEditor(appData.tickets.team);
-
-  // Aba Comunidades
-  document.getElementById("input-com-title").value = appData.communities.title;
-  document.getElementById("input-com-period").value = appData.communities.period;
-  document.getElementById("input-com-desc").value = appData.communities.desc;
-  document.getElementById("input-com-rd").value = appData.communities.rdLeads;
-  document.getElementById("input-com-wpp").value = appData.communities.wppLeads;
-  document.getElementById("input-com-improved").value = appData.communities.improved.join("\n");
-  document.getElementById("input-com-attention").value = appData.communities.attention.join("\n");
-
-  // Aba Sistemas
-  document.getElementById("input-sys-title").value = appData.systems.title;
-  document.getElementById("input-sys-period").value = appData.systems.period;
-  document.getElementById("input-sys-desc").value = appData.systems.desc;
-  renderSystemsProjectsEditor(appData.systems.projects);
-
-  // Aba Planejamento
-  document.getElementById("input-plan-title").value = appData.planning.title;
-  document.getElementById("input-plan-period").value = appData.planning.period;
-  document.getElementById("input-plan-desc").value = appData.planning.desc;
-  renderPlanningCategoriesEditor(appData.planning.categories);
-
-  // Aba Segurança e GitHub Sync
   document.getElementById("input-new-password").value = "";
-  document.getElementById("input-gh-token").value = localStorage.getItem(STORAGE_KEY_GH_TOKEN) || "";
+  tokenInput.value = localStorage.getItem(STORAGE_KEY_GH_TOKEN) || "";
   document.getElementById("input-gh-repo").value = localStorage.getItem(STORAGE_KEY_GH_REPO) || "DEVFEX00/indicadores-ti";
   document.getElementById("input-gh-branch").value = localStorage.getItem(STORAGE_KEY_GH_BRANCH) || "main";
+  updateSavePeriodLabel();
+}
+
+function newPeriodTemplate(source) {
+  const template = structuredClone(source);
+  Object.assign(template.certificates, { period: "", delivered: 0, issued: 0, waiting: 0, improved: [], attention: [] });
+  Object.assign(template.marketing, { leadsEmail: 0, leadsWpp: 0, leadsPaid: 0, campaigns: [], improved: [], attention: [] });
+  Object.assign(template.tickets, { cycles: [], improved: [], attention: [] });
+  template.tickets.team = template.tickets.team.map((person) => ({ ...person, opened: 0, resolved: 0 }));
+  Object.assign(template.communities, { rdLeads: 0, wppLeads: 0, improved: [], attention: [] });
+  template.systems.projects = [];
+  template.planning.categories = [];
+  return template;
+}
+
+function setEditorPeriodMode(newPeriod) {
+  isNewPeriod = newPeriod;
+  const source = getHistory()[editorPeriod];
+  editorData = newPeriod ? newPeriodTemplate(source) : source;
+  newPeriodFields.hidden = !newPeriod;
+  periodYearInput.disabled = !newPeriod;
+  periodMonthInput.disabled = !newPeriod;
+  btnResetDefault.hidden = newPeriod || editorPeriod !== FIRST_PERIOD;
+  newPeriodButton.textContent = newPeriod ? "Cancelar novo período" : "Novo período";
+  document.getElementById("editor-period-title").textContent = newPeriod
+    ? "Cadastrar período" : `Editando ${formatPeriod(editorPeriod)}`;
+  populateEditorMaster(editorData);
+
+  if (newPeriod) {
+    const [year, month] = Object.keys(getHistory()).sort().at(-1).split("-").map(Number);
+    periodYearInput.value = Math.min(year + (month === 12 ? 1 : 0), 9999);
+    periodMonthInput.value = String(month % 12 + 1).padStart(2, "0");
+    suggestedCertificatePeriod = "";
+    periodYearInput.focus();
+  }
+  updateNewPeriodFeedback();
+}
+
+function updateNewPeriodFeedback() {
+  const key = `${periodYearInput.value}-${periodMonthInput.value}`;
+  const valid = isPeriodKey(key);
+  const exists = valid && Object.hasOwn(getHistory(), key);
+  const invalidNewPeriod = isNewPeriod && (!valid || exists);
+  document.getElementById("btn-save-master").disabled = savingPeriod || invalidNewPeriod;
+  periodFeedback.toggleAttribute("data-error", invalidNewPeriod);
+  periodFeedback.textContent = !valid ? "Informe um ano com quatro dígitos e selecione o mês."
+    : exists ? "Já existe um registro para este mês. Abra esse período no histórico para editá-lo."
+    : "Preencha as abas com os indicadores deste mês e salve o período.";
+
+  if (isNewPeriod && valid && certificatePeriodInput.value === suggestedCertificatePeriod) {
+    const [year, month] = key.split("-");
+    const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+    suggestedCertificatePeriod = `01/${month}/${year} a ${lastDay}/${month}/${year}`;
+    certificatePeriodInput.value = suggestedCertificatePeriod;
+  }
+}
+
+function updateSavePeriodLabel() {
+  const label = document.getElementById("save-period-text");
+  label.textContent = tokenInput.value.trim() ? "Salvar e publicar"
+    : previewPeriods ? "Salvar na prévia" : "Salvar período";
+}
+
+newPeriodButton.addEventListener("click", () => setEditorPeriodMode(!isNewPeriod));
+periodYearInput.addEventListener("input", updateNewPeriodFeedback);
+periodMonthInput.addEventListener("change", updateNewPeriodFeedback);
+tokenInput.addEventListener("input", updateSavePeriodLabel);
+
+// Preencher formulário completo com dados do período em edição
+function populateEditorMaster(data) {
+  // Aba Geral
+  document.getElementById("input-main-badge").value = data.general.badge;
+  document.getElementById("input-main-title").value = data.general.title;
+  document.getElementById("input-main-subtitle").value = data.general.subtitle;
+
+  // Aba Certificados
+  document.getElementById("input-cert-title").value = data.certificates.title;
+  document.getElementById("input-cert-period").value = data.certificates.period;
+  document.getElementById("input-cert-desc").value = data.certificates.desc;
+  document.getElementById("input-cert-delivered").value = data.certificates.delivered;
+  document.getElementById("input-cert-issued").value = data.certificates.issued;
+  document.getElementById("input-cert-waiting").value = data.certificates.waiting;
+  document.getElementById("input-cert-improved").value = data.certificates.improved.join("\n");
+  document.getElementById("input-cert-attention").value = data.certificates.attention.join("\n");
+
+  // Aba Marketing
+  document.getElementById("input-mkt-title").value = data.marketing.title;
+  document.getElementById("input-mkt-period").value = data.marketing.period;
+  document.getElementById("input-mkt-desc").value = data.marketing.desc;
+  document.getElementById("input-mkt-leads-email").value = data.marketing.leadsEmail;
+  document.getElementById("input-mkt-leads-wpp").value = data.marketing.leadsWpp;
+  document.getElementById("input-mkt-leads-paid").value = data.marketing.leadsPaid;
+  document.getElementById("input-mkt-improved").value = data.marketing.improved.join("\n");
+  document.getElementById("input-mkt-attention").value = data.marketing.attention.join("\n");
+  renderMarketingCampaignsEditor(data.marketing.campaigns);
+
+  // Aba Tickets
+  document.getElementById("input-tickets-title").value = data.tickets.title;
+  document.getElementById("input-tickets-goal").value = data.tickets.goal;
+  document.getElementById("input-tickets-desc").value = data.tickets.heroDescription;
+  document.getElementById("input-tickets-improved").value = data.tickets.improved.join("\n");
+  document.getElementById("input-tickets-attention").value = data.tickets.attention.join("\n");
+  renderTicketsMembersEditor(data.tickets.team);
+  document.getElementById("tickets-cycles-editor-list").replaceChildren();
+  (data.tickets.cycles || []).forEach(addTicketCycleEditor);
+
+  // Aba Comunidades
+  document.getElementById("input-com-title").value = data.communities.title;
+  document.getElementById("input-com-period").value = data.communities.period;
+  document.getElementById("input-com-desc").value = data.communities.desc;
+  document.getElementById("input-com-rd").value = data.communities.rdLeads;
+  document.getElementById("input-com-wpp").value = data.communities.wppLeads;
+  document.getElementById("input-com-improved").value = data.communities.improved.join("\n");
+  document.getElementById("input-com-attention").value = data.communities.attention.join("\n");
+
+  // Aba Sistemas
+  document.getElementById("input-sys-title").value = data.systems.title;
+  document.getElementById("input-sys-period").value = data.systems.period;
+  document.getElementById("input-sys-desc").value = data.systems.desc;
+  renderSystemsProjectsEditor(data.systems.projects);
+
+  // Aba Planejamento
+  document.getElementById("input-plan-title").value = data.planning.title;
+  document.getElementById("input-plan-period").value = data.planning.period;
+  document.getElementById("input-plan-desc").value = data.planning.desc;
+  renderPlanningCategoriesEditor(data.planning.categories);
 }
 
 // 1. Editor Dinâmico de Campanhas de Marketing
@@ -977,6 +1204,35 @@ document.getElementById("btn-add-ticket-member").addEventListener("click", () =>
   card.querySelector(".btn-remove-item").addEventListener("click", () => card.remove());
   container.appendChild(card);
 });
+
+function addTicketCycleEditor(cycle) {
+  const card = document.createElement("div");
+  card.className = "dynamic-item-card ticket-cycle-card";
+  card.innerHTML = `
+    <div class="dynamic-item-header">
+      <strong>Registro por colaborador</strong>
+      <button type="button" class="btn-remove-item">Remover</button>
+    </div>
+    <div class="form-group">
+      <label>Colaborador
+        <input type="text" class="form-input cycle-name" value="${escapeHtml(cycle.name)}" required />
+      </label>
+    </div>
+    <div class="form-grid-2">
+      ${[1, 2, 3, 4].map((number) => `
+        <div class="form-group">
+          <label>Ciclo ${number}
+            <input type="text" inputmode="numeric" class="form-input cycle-value" value="${escapeHtml(String(cycle[`c${number}`] ?? ""))}" />
+          </label>
+        </div>
+      `).join("")}
+    </div>
+  `;
+  card.querySelector(".btn-remove-item").addEventListener("click", () => card.remove());
+  document.getElementById("tickets-cycles-editor-list").appendChild(card);
+}
+
+document.getElementById("btn-add-ticket-cycle").addEventListener("click", () => addTicketCycleEditor({}));
 
 // 3. Editor Dinâmico de Sistemas e IA
 function renderSystemsProjectsEditor(projects) {
@@ -1133,8 +1389,24 @@ authForm.addEventListener("submit", (e) => {
 });
 
 // Salvar todas as seções
-masterEditorForm.addEventListener("submit", (e) => {
+masterEditorForm.addEventListener("invalid", (event) => {
+  if (masterEditorForm.querySelector(":invalid") !== event.target) return;
+  const tab = event.target.closest(".tab-content");
+  if (tab) document.querySelector(`.tab-btn[data-tab="${tab.id}"]`).click();
+}, true);
+
+masterEditorForm.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!isAuthenticated || savingPeriod) return;
+
+  const period = isNewPeriod ? `${periodYearInput.value}-${periodMonthInput.value}` : editorPeriod;
+  if (!isPeriodKey(period)) return;
+  if (isNewPeriod && (Object.hasOwn(getHistory(), period)
+    || Object.hasOwn(readStoredPeriods(STORAGE_KEY_LOCAL_PERIODS) || {}, period))) {
+    periodFeedback.setAttribute("data-error", "");
+    periodFeedback.textContent = "Já existe um registro para este mês. Abra esse período no histórico para editá-lo.";
+    return;
+  }
 
   // Coleta Campanhas
   const campaigns = [];
@@ -1156,6 +1428,11 @@ masterEditorForm.addEventListener("submit", (e) => {
       opened: parseInt(m.querySelector(".member-opened").value, 10) || 0,
       resolved: parseInt(m.querySelector(".member-resolved").value, 10) || 0,
     });
+  });
+
+  const ticketCycles = Array.from(document.querySelectorAll(".ticket-cycle-card"), (card) => {
+    const [c1, c2, c3, c4] = Array.from(card.querySelectorAll(".cycle-value"), (input) => input.value.trim());
+    return { name: card.querySelector(".cycle-name").value.trim(), c1, c2, c3, c4 };
   });
 
   // Coleta Projetos
@@ -1219,11 +1496,12 @@ masterEditorForm.addEventListener("submit", (e) => {
       attention: parseLines(document.getElementById("input-mkt-attention").value),
     },
     tickets: {
-      ...appData.tickets,
+      ...editorData.tickets,
       title: document.getElementById("input-tickets-title").value.trim(),
       goal: parseFloat(document.getElementById("input-tickets-goal").value) || 80,
       heroDescription: document.getElementById("input-tickets-desc").value.trim(),
       team: ticketMembers,
+      cycles: ticketCycles,
       improved: parseLines(document.getElementById("input-tickets-improved").value),
       attention: parseLines(document.getElementById("input-tickets-attention").value),
     },
@@ -1253,13 +1531,26 @@ masterEditorForm.addEventListener("submit", (e) => {
     },
   };
 
+  savingPeriod = true;
+  updateNewPeriodFeedback();
+  let savedToPreview;
+  try {
+    savedToPreview = await savePeriods({ [period]: updatedData }, period, editorPreviewPeriods);
+  } catch (error) {
+    alert(`Não foi possível salvar o período neste navegador: ${error.message}`);
+    return;
+  } finally {
+    savingPeriod = false;
+    updateNewPeriodFeedback();
+  }
+
   const newPassword = document.getElementById("input-new-password").value;
   if (newPassword && newPassword.trim()) {
     setStoredPassword(newPassword);
   }
 
   // Configurações do GitHub Sync
-  const ghToken = document.getElementById("input-gh-token").value.trim();
+  const ghToken = tokenInput.value.trim();
   const ghRepo = document.getElementById("input-gh-repo").value.trim() || "DEVFEX00/indicadores-ti";
   const ghBranch = document.getElementById("input-gh-branch").value.trim() || "main";
 
@@ -1267,70 +1558,67 @@ masterEditorForm.addEventListener("submit", (e) => {
     localStorage.setItem(STORAGE_KEY_GH_TOKEN, ghToken);
     localStorage.setItem(STORAGE_KEY_GH_REPO, ghRepo);
     localStorage.setItem(STORAGE_KEY_GH_BRANCH, ghBranch);
+  } else {
+    localStorage.removeItem(STORAGE_KEY_GH_TOKEN);
   }
 
-  saveData(updatedData);
-
-  // Se o token estiver configurado, envia commit para o GitHub
   if (ghToken) {
-    showToast("Salvando localmente e publicando no GitHub...");
-    syncToGitHub(updatedData, ghRepo, ghBranch, ghToken)
+    showToast(`Publicando ${formatPeriod(period)} no GitHub…`);
+    syncToGitHub(period, updatedData, ghRepo, ghBranch, ghToken)
       .then(() => {
-        showToast("🚀 Publicado no GitHub com sucesso! A Vercel atualizará em ~15s.");
+        showToast(`${formatPeriod(period)} publicado no GitHub. A Vercel atualizará o painel após o deploy.`);
       })
       .catch((err) => {
         alert("Aviso: Dados salvos localmente, mas erro ao publicar no GitHub: " + err.message);
       });
-  } else {
-    showToast("Salvo localmente! (Configure o Token na aba Segurança para publicar para todos)");
+  } else if (savedToPreview) {
+    showToast(`${formatPeriod(period)} salvo ${previewPeriods ? "na prévia local" : "neste navegador"}.`);
   }
 
   closeModal();
 });
 
 // Sincronização direta com a API do GitHub via commit do data.json
-async function syncToGitHub(dataObject, repo, branch, token) {
-  const filePath = "data.json";
-  const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath}`;
+async function syncToGitHub(period, snapshot, repo, branch, token) {
+  const repositoryUrl = `https://api.github.com/repos/${repo}`;
+  const apiUrl = `${repositoryUrl}/contents/data.json`;
+  const headers = { Authorization: `token ${token}`, Accept: "application/vnd.github+json" };
+  const baseSnapshot = publishedPeriods[period];
+  const response = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}`, { headers });
+  if (!response.ok) throw new Error(`Falha ao carregar o histórico no GitHub (HTTP ${response.status}).`);
 
-  // 1. Obter o SHA atual do arquivo data.json no repositório
-  let currentSha = null;
-  try {
-    const getRes = await fetch(`${apiUrl}?ref=${branch}`, {
-      headers: {
-        Authorization: `token ${token}`,
-        Accept: "application/vnd.github.v3+json",
-      },
-    });
-    if (getRes.ok) {
-      const fileData = await getRes.json();
-      currentSha = fileData.sha;
-    }
-  } catch (e) {
-    console.warn("Não foi possível obter SHA prévio do GitHub:", e);
+  const file = await response.json();
+  let content = file.content;
+  if (!content && file.sha) {
+    const blob = await fetch(`${repositoryUrl}/git/blobs/${file.sha}`, { headers });
+    if (blob.ok) content = (await blob.json()).content;
+  }
+  if (!content || !file.sha) throw new Error("O GitHub não retornou o arquivo de histórico completo.");
+
+  const bytes = Uint8Array.from(atob(content), (character) => character.charCodeAt(0));
+  const remotePeriods = normalizePeriods(JSON.parse(new TextDecoder().decode(bytes)));
+  if (!remotePeriods) throw new Error("O arquivo do GitHub está em um formato de histórico desconhecido.");
+
+  const remoteSnapshot = JSON.stringify(remotePeriods[period]);
+  const newSnapshot = JSON.stringify(snapshot);
+  if (remoteSnapshot === newSnapshot) return;
+  if (remoteSnapshot !== JSON.stringify(baseSnapshot)) {
+    throw new Error(`O período ${formatPeriod(period)} foi alterado no GitHub. A edição foi mantida neste navegador.`);
   }
 
-  // 2. Codificar o JSON em Base64 (com suporte UTF-8)
-  const jsonContent = JSON.stringify(dataObject, null, 2);
+  const periods = { ...remotePeriods, [period]: snapshot };
+  const jsonContent = JSON.stringify({ periods }, null, 2) + "\n";
   const base64Content = btoa(unescape(encodeURIComponent(jsonContent)));
-
-  // 3. Fazer o PUT para criar ou atualizar o arquivo diretamente via commit
   const commitPayload = {
-    message: `feat(dashboard): atualização de indicadores via modo editor [${new Date().toLocaleString("pt-BR")}]`,
+    message: `docs(indicadores): atualiza período ${period}`,
     content: base64Content,
-    branch: branch,
+    branch,
+    sha: file.sha,
   };
-  if (currentSha) {
-    commitPayload.sha = currentSha;
-  }
 
   const putRes = await fetch(apiUrl, {
     method: "PUT",
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: "application/vnd.github.v3+json",
-      "Content-Type": "application/json",
-    },
+    headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(commitPayload),
   });
 
@@ -1338,29 +1626,33 @@ async function syncToGitHub(dataObject, repo, branch, token) {
     const errorBody = await putRes.json();
     throw new Error(errorBody.message || `HTTP ${putRes.status}`);
   }
-  return true;
+  publishedPeriods = periods;
+  selectPeriod(selectedPeriod);
 }
 
 // Restaurar Padrões
-btnResetDefault.addEventListener("click", () => {
-  if (confirm("Deseja restaurar as configurações oficiais padrão com os dados de Outubro?")) {
-    saveData(JSON.parse(JSON.stringify(DEFAULT_DATA)));
-    localStorage.removeItem(STORAGE_KEY_PASSWORD);
-    populateEditorMaster();
-    showToast("Dados restaurados para o padrão oficial.");
+btnResetDefault.addEventListener("click", async () => {
+  const scope = previewPeriods ? "na prévia local" : "neste navegador";
+  if (editorPeriod === FIRST_PERIOD && !isNewPeriod && confirm(`Deseja restaurar os dados padrão de outubro de 2026 ${scope}?`)) {
+    const saved = await savePeriods({ [FIRST_PERIOD]: DEFAULT_DATA }, FIRST_PERIOD, editorPreviewPeriods);
+    editorPreviewPeriods = previewPeriods;
+    setEditorPeriodMode(false);
+    if (saved) showToast("Dados padrão de outubro de 2026 restaurados.");
   }
 });
 
 // Exportar JSON
 document.getElementById("btn-export").addEventListener("click", () => {
-  const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(appData, null, 2));
+  const backup = new Blob([JSON.stringify({ periods: getHistory() }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(backup);
   const downloadAnchor = document.createElement("a");
-  downloadAnchor.setAttribute("href", dataStr);
-  downloadAnchor.setAttribute("download", `indicadores-ti-${new Date().toISOString().slice(0, 10)}.json`);
+  downloadAnchor.setAttribute("href", url);
+  downloadAnchor.setAttribute("download", `historico-indicadores-ti-${new Date().toISOString().slice(0, 10)}.json`);
   document.body.appendChild(downloadAnchor);
   downloadAnchor.click();
   downloadAnchor.remove();
-  showToast("Arquivo de backup JSON exportado com sucesso!");
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast("Backup do histórico exportado.");
 });
 
 // Importar JSON
@@ -1374,15 +1666,13 @@ fileImport.addEventListener("change", (e) => {
   if (!file) return;
 
   const reader = new FileReader();
-  reader.onload = (event) => {
+  reader.onload = async (event) => {
     try {
-      const imported = JSON.parse(event.target.result);
-      if (imported.general && imported.tickets && imported.marketing) {
-        saveData(imported);
-        showToast("Backup JSON importado e aplicado!");
-      } else {
-        alert("O arquivo JSON não possui a estrutura esperada das seções do dashboard.");
-      }
+      const imported = normalizePeriods(JSON.parse(event.target.result));
+      const latest = imported && Object.keys(imported).sort().at(-1);
+      if (!latest) throw new Error("O arquivo JSON não contém períodos válidos do painel.");
+      const saved = await savePeriods(imported, latest);
+      if (saved) showToast(`Backup importado ${previewPeriods ? "para a prévia local" : "neste navegador"}.`);
     } catch (err) {
       alert("Erro ao ler o arquivo JSON: " + err.message);
     }

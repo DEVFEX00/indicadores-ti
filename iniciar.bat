@@ -1,6 +1,7 @@
 @echo off
 title Dashboard de Indicadores TI
 cd /d "%~dp0"
+set "PORT=3000"
 
 echo ===================================================
 echo     Iniciando Dashboard de Indicadores de TI

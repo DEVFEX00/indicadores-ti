@@ -18,6 +18,7 @@
 
         <!-- Links Rápidos de Navegação das Seções (Estilo Landing Page) -->
         <nav class="nav-links">
+          <a href="#section-historico" class="nav-link">Histórico</a>
           <a href="#section-certificados" class="nav-link">Certificados</a>
           <a href="#section-marketing" class="nav-link">Marketing</a>
           <a href="#section-tickets" class="nav-link">Tickets</a>
@@ -36,7 +37,7 @@
             Importar
           </button>
           <input type="file" id="file-import" accept=".json" style="display:none" />
-          <button id="btn-edit-toggle" class="btn btn-primary">
+          <button id="btn-edit-toggle" class="btn btn-primary" disabled>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
             <span id="btn-edit-text">Acesso Editor</span>
           </button>
@@ -52,6 +53,23 @@
         <p id="main-subtitle">
           Acompanhamento consolidado de entregas, engajamento de marketing, resolução de tickets, evolução de comunidades, projetos de sistemas/IA e roadmap estratégico.
         </p>
+      </section>
+
+      <section id="section-historico" class="history-section" aria-labelledby="history-title">
+        <div>
+          <h2 id="history-title">Histórico de indicadores</h2>
+          <p id="history-period" role="status">Carregando períodos…</p>
+        </div>
+        <div class="history-filters" role="group" aria-label="Selecionar período do painel">
+          <div class="form-group">
+            <label for="history-year">Ano</label>
+            <select id="history-year" class="form-input" disabled></select>
+          </div>
+          <div class="form-group">
+            <label for="history-month">Mês</label>
+            <select id="history-month" class="form-input" disabled></select>
+          </div>
+        </div>
       </section>
 
       <!-- 1. SEÇÃO: CERTIFICADOS (Tonalidades de Cinza / Platina) -->
@@ -224,7 +242,7 @@
         <div class="modal-header">
           <div>
             <h2>Central de Edição do Dashboard</h2>
-            <p class="modal-subtitle">Altere qualquer informação de qualquer seção de forma 100% editável</p>
+            <p class="modal-subtitle">Atualize os indicadores do período selecionado ou cadastre um novo mês.</p>
           </div>
           <button id="btn-modal-close" class="btn-icon" aria-label="Fechar">&times;</button>
         </div>
@@ -249,19 +267,40 @@
 
         <!-- Painel com Abas de Edição -->
         <div id="editor-section" class="modal-body" style="display: none;">
-          <!-- Navegador de Abas do Editor -->
-          <div class="editor-tabs">
-            <button type="button" class="tab-btn active" data-tab="tab-geral">Visão Geral</button>
-            <button type="button" class="tab-btn" data-tab="tab-certificados">Certificados</button>
-            <button type="button" class="tab-btn" data-tab="tab-marketing">Marketing</button>
-            <button type="button" class="tab-btn" data-tab="tab-tickets">Tickets</button>
-            <button type="button" class="tab-btn" data-tab="tab-comunidades">Comunidades</button>
-            <button type="button" class="tab-btn" data-tab="tab-sistemas">Sistemas & IA</button>
-            <button type="button" class="tab-btn" data-tab="tab-planejamento">Planejamento</button>
-            <button type="button" class="tab-btn" data-tab="tab-seguranca">Segurança</button>
-          </div>
-
           <form id="master-editor-form">
+            <fieldset class="form-section editor-period">
+              <legend>Período dos indicadores</legend>
+              <div class="editor-period-header">
+                <strong id="editor-period-title"></strong>
+                <button type="button" id="btn-new-period" class="btn btn-secondary">Novo período</button>
+              </div>
+              <div id="new-period-fields" hidden>
+                <div class="form-grid-2">
+                  <div class="form-group">
+                    <label for="input-period-year">Ano de referência</label>
+                    <input type="number" id="input-period-year" class="form-input" min="1000" max="9999" step="1" required disabled />
+                  </div>
+                  <div class="form-group">
+                    <label for="input-period-month">Mês de referência</label>
+                    <select id="input-period-month" class="form-input" required disabled></select>
+                  </div>
+                </div>
+                <p id="new-period-feedback" role="status"></p>
+              </div>
+            </fieldset>
+
+            <!-- Navegador de Abas do Editor -->
+            <div class="editor-tabs">
+              <button type="button" class="tab-btn active" data-tab="tab-geral">Visão Geral</button>
+              <button type="button" class="tab-btn" data-tab="tab-certificados">Certificados</button>
+              <button type="button" class="tab-btn" data-tab="tab-marketing">Marketing</button>
+              <button type="button" class="tab-btn" data-tab="tab-tickets">Tickets</button>
+              <button type="button" class="tab-btn" data-tab="tab-comunidades">Comunidades</button>
+              <button type="button" class="tab-btn" data-tab="tab-sistemas">Sistemas & IA</button>
+              <button type="button" class="tab-btn" data-tab="tab-planejamento">Planejamento</button>
+              <button type="button" class="tab-btn" data-tab="tab-seguranca">Segurança</button>
+            </div>
+
             <!-- ABA 1: VISÃO GERAL -->
             <div id="tab-geral" class="tab-content active">
               <fieldset class="form-section">
@@ -413,6 +452,13 @@
                 <div id="tickets-members-editor-list"></div>
               </fieldset>
               <fieldset class="form-section">
+                <div class="section-header-flex">
+                  <strong>Ciclos de atendimento</strong>
+                  <button type="button" id="btn-add-ticket-cycle" class="btn btn-secondary btn-sm">+ Adicionar ciclo</button>
+                </div>
+                <div id="tickets-cycles-editor-list"></div>
+              </fieldset>
+              <fieldset class="form-section">
                 <legend>Resumo da Performance de Tickets</legend>
                 <div class="form-group">
                   <label>O que Melhorou (1 item por linha)</label>
@@ -562,12 +608,12 @@
             </div>
 
             <div class="modal-footer">
-              <button type="button" id="btn-reset-default" class="btn btn-danger-soft">Restaurar Padrão Oficial</button>
+              <button type="button" id="btn-reset-default" class="btn btn-danger-soft" hidden>Restaurar padrão de outubro</button>
               <div class="modal-footer-actions">
                 <button type="button" id="btn-cancel-edit" class="btn btn-secondary">Cancelar</button>
                 <button type="submit" class="btn btn-primary" id="btn-save-master">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                  Salvar e Publicar
+                  <span id="save-period-text">Salvar período</span>
                 </button>
               </div>
             </div>
