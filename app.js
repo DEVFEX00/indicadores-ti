@@ -322,6 +322,7 @@ async function initAppData() {
   await initPreviewPeriods();
   selectPeriod(Object.keys(getHistory()).sort().at(-1));
   document.getElementById("btn-edit-toggle").disabled = false;
+  document.getElementById("btn-export-html").disabled = false;
 }
 
 async function initPreviewPeriods() {
@@ -1641,18 +1642,84 @@ btnResetDefault.addEventListener("click", async () => {
   }
 });
 
-// Exportar JSON
-document.getElementById("btn-export").addEventListener("click", () => {
-  const backup = new Blob([JSON.stringify({ periods: getHistory() }, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(backup);
+// Exportar o mês exibido em HTML ou o histórico completo em JSON
+const exportMenu = document.getElementById("export-menu");
+
+function closeExportMenu() {
+  exportMenu.open = false;
+  exportMenu.querySelector("summary").focus();
+}
+
+function downloadFile(content, filename, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const downloadAnchor = document.createElement("a");
-  downloadAnchor.setAttribute("href", url);
-  downloadAnchor.setAttribute("download", `historico-indicadores-ti-${new Date().toISOString().slice(0, 10)}.json`);
+  downloadAnchor.href = url;
+  downloadAnchor.download = filename;
   document.body.appendChild(downloadAnchor);
   downloadAnchor.click();
   downloadAnchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function createPeriodHtml(period) {
+  const stylesheet = document.getElementById("panel-styles").sheet;
+  const css = Array.from(stylesheet.cssRules, (rule) => rule.cssText).join("\n");
+  const page = document.implementation.createHTMLDocument(`${appData.general.title} — ${formatPeriod(period)}`);
+  page.documentElement.lang = document.documentElement.lang;
+
+  const policy = page.createElement("meta");
+  policy.httpEquiv = "Content-Security-Policy";
+  policy.content = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  page.head.prepend(
+    document.querySelector("meta[charset]").cloneNode(true),
+    policy,
+    document.querySelector('meta[name="viewport"]').cloneNode(true)
+  );
+  const style = page.createElement("style");
+  style.textContent = css;
+  page.head.appendChild(style);
+
+  const header = document.querySelector(".top-nav").cloneNode(true);
+  header.querySelector(".nav-actions").remove();
+  const badge = header.querySelector("#mode-badge");
+  badge.textContent = "Visualização";
+  badge.classList.remove("badge-active");
+
+  const dashboard = document.querySelector(".page-container").cloneNode(true);
+  dashboard.querySelector(".history-filters").setAttribute("aria-label", "Período exportado");
+  for (const select of [historyYear, historyMonth]) {
+    const copy = dashboard.querySelector(`#${select.id}`);
+    copy.replaceChildren(select.selectedOptions[0].cloneNode(true));
+    copy.disabled = true;
+  }
+
+  page.body.append(header, dashboard);
+  return `<!doctype html>\n${page.documentElement.outerHTML}\n`;
+}
+
+document.getElementById("btn-export-html").addEventListener("click", () => {
+  closeExportMenu();
+  try {
+    downloadFile(createPeriodHtml(selectedPeriod), `indicadores-ti-${selectedPeriod}.html`, "text/html;charset=utf-8");
+    showToast(`HTML de ${formatPeriod(selectedPeriod)} exportado.`);
+  } catch (error) {
+    console.error("Falha ao exportar o HTML do mês:", error);
+    showToast("Não foi possível gerar o HTML. Recarregue o painel e tente novamente.");
+  }
+});
+
+document.getElementById("btn-export").addEventListener("click", () => {
+  closeExportMenu();
+  downloadFile(
+    JSON.stringify({ periods: getHistory() }, null, 2),
+    `historico-indicadores-ti-${new Date().toISOString().slice(0, 10)}.json`,
+    "application/json"
+  );
   showToast("Backup do histórico exportado.");
+});
+
+document.addEventListener("click", (event) => {
+  if (!exportMenu.contains(event.target)) exportMenu.open = false;
 });
 
 // Importar JSON
@@ -1691,9 +1758,9 @@ modal.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && modal.classList.contains("open")) {
-    closeModal();
-  }
+  if (e.key !== "Escape") return;
+  if (modal.classList.contains("open")) closeModal();
+  else if (exportMenu.open) closeExportMenu();
 });
 
 // Inicialização Geral
